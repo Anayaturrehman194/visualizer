@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Anayat - Pro Custom Visualizer</title>
+    <style>
+        :root { 
+            --neon-color: #00ffcc; 
+            --glow: rgba(0, 255, 204, 0.3);
+        }
+        body { 
+            margin: 0; 
+            background: radial-gradient(circle at center, #051a17 0%, #000000 100%) !important;
+            background-color: black;
+            overflow: hidden; 
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: white;
+            height: 100vh;
+        }
+        canvas { position: absolute; top: 0; left: 0; z-index: 1; pointer-events: none; }
+        
+        #centerArea {
+            position: absolute;
+            left: 50%; top: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 5;
+        }
+
+        #centerCircle {
+            width: 280px; height: 280px; 
+            border-radius: 50%;
+            border: 3px solid var(--neon-color);
+            box-shadow: 0 0 25px var(--glow);
+            overflow: hidden;
+            background: #000;
+            will-change: transform;
+        }
+        #centerCircle img { width: 100%; height: 100%; object-fit: cover; }
+
+        #uiLayer {
+            position: absolute; bottom: 4%; left: 50%;
+            transform: translateX(-50%); width: 95%; max-width: 900px;
+            z-index: 100; display: flex; flex-direction: column; gap: 12px; align-items: center;
+        }
+
+        #progressContainer {
+            width: 100%; display: flex; align-items: center; gap: 15px;
+            background: rgba(0,0,0,0.6); padding: 8px 20px; border-radius: 50px;
+            backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.1);
+        }
+
+        #progressBar { flex-grow: 1; cursor: pointer; accent-color: var(--neon-color); height: 4px; }
+        #currentTime, #durationTime { font-size: 11px; font-family: monospace; color: var(--neon-color); width: 45px; }
+
+        #controls {
+            display: flex; gap: 25px; align-items: center;
+            background: rgba(255,255,255,0.05); padding: 10px 35px;
+            border-radius: 100px; border: 1px solid rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(15px);
+        }
+
+        .slider-group { display: flex; flex-direction: column; gap: 2px; align-items: center; }
+        label { font-size: 8px; text-transform: uppercase; color: var(--neon-color); letter-spacing: 1.2px; font-weight: bold; }
+
+        #playPauseBtn {
+            background: var(--neon-color); border: none; color: #000;
+            width: 50px; height: 50px; border-radius: 50%;
+            cursor: pointer; font-size: 18px; font-weight: bold;
+            transition: transform 0.2s ease;
+        }
+        #playPauseBtn:active { transform: scale(0.9); }
+
+        /* Color Picker Styling */
+        #themePicker {
+            width: 30px; height: 30px; border: 2px solid white; border-radius: 50%;
+            cursor: pointer; padding: 0; background: none; overflow: hidden;
+        }
+
+        input[type=range] { cursor: pointer; accent-color: var(--neon-color); }
+        #fileBtn { position: absolute; top: 20px; left: 20px; z-index: 1000; padding: 8px 15px; background: transparent; color: var(--neon-color); border: 1px solid var(--neon-color); border-radius: 4px; cursor: pointer; font-size: 12px; transition: 0.3s; }
+    </style>
+</head>
+<body>
+
+<input type="file" id="fileBtn" accept="audio/*">
+<div id="centerArea">
+    <div id="centerCircle"><img src="anayat.png" alt="Anayat" onerror="this.style.display='none'"></div>
+</div>
+
+<div id="uiLayer">
+    <div id="progressContainer">
+        <span id="currentTime">00:00</span>
+        <input type="range" id="progressBar" value="0" min="0" max="1000" step="1">
+        <span id="durationTime">00:00</span>
+    </div>
+    <div id="controls">
+        <div class="slider-group">
+            <label>Volume</label>
+            <input type="range" id="volumeSlider" min="0" max="1" step="0.01" value="0.5">
+        </div>
+        
+        <button id="playPauseBtn">?</button>
+        
+        <div class="slider-group">
+            <label>Clarity</label>
+            <input type="range" id="claritySlider" min="1" max="5" step="0.1" value="2.0">
+        </div>
+
+        <div class="slider-group">
+            <label>Color</label>
+            <input type="color" id="themePicker" value="#00ffcc">
+        </div>
+    </div>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const fileBtn = document.getElementById('fileBtn');
+const playPauseBtn = document.getElementById('playPauseBtn');
+const volumeSlider = document.getElementById('volumeSlider');
+const claritySlider = document.getElementById('claritySlider');
+const themePicker = document.getElementById('themePicker');
+const progressBar = document.getElementById('progressBar');
+const currentTimeText = document.getElementById('currentTime');
+const durationTimeText = document.getElementById('durationTime');
+const centerCircle = document.getElementById('centerCircle');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+let audio = new Audio();
+let audioCtx, analyser, dataArray, gainNode;
+let currentScale = 1;
+let clarityBoost = 2.0;
+let themeColor = "#00ffcc";
+
+function formatTime(sec) {
+    let m = Math.floor(sec / 60);
+    let s = Math.floor(sec % 60);
+    return m.toString().padStart(2,'0') + ":" + s.toString().padStart(2,'0');
+}
+
+themePicker.oninput = (e) => {
+    themeColor = e.target.value;
+    document.documentElement.style.setProperty('--neon-color', themeColor);
+    document.documentElement.style.setProperty('--glow', themeColor + '44'); // Add transparency for glow
+};
+
+fileBtn.onchange = function() {
+    if(!this.files[0]) return;
+    fileBtn.style.opacity = "0";
+    setTimeout(() => { fileBtn.style.display = "none"; }, 500);
+    
+    audio.src = URL.createObjectURL(this.files[0]);
+    audio.play();
+    playPauseBtn.innerText = "||";
+
+    if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = audioCtx.createMediaElementSource(audio);
+        analyser = audioCtx.createAnalyser();
+        gainNode = audioCtx.createGain(); 
+        src.connect(gainNode);
+        gainNode.connect(analyser);
+        analyser.connect(audioCtx.destination);
+        analyser.fftSize = 256; 
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+    }
+    draw();
+};
+
+function updateProgress() {
+    if (!audio.paused && !isNaN(audio.duration)) {
+        progressBar.value = (audio.currentTime / audio.duration) * 1000;
+        currentTimeText.innerText = formatTime(audio.currentTime);
+        durationTimeText.innerText = formatTime(audio.duration);
+    }
+    requestAnimationFrame(updateProgress);
+}
+updateProgress();
+
+progressBar.oninput = () => { audio.currentTime = (progressBar.value / 1000) * audio.duration; };
+playPauseBtn.onclick = () => {
+    if (audio.paused) { audio.play(); playPauseBtn.innerText = "||"; }
+    else { audio.pause(); playPauseBtn.innerText = "?"; }
+};
+
+volumeSlider.oninput = (e) => { if(gainNode) gainNode.gain.value = e.target.value; };
+claritySlider.oninput = (e) => { clarityBoost = parseFloat(e.target.value); };
+
+function draw() {
+    requestAnimationFrame(draw);
+    if(!analyser) return;
+    analyser.getByteFrequencyData(dataArray);
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+
+    // Smooth Scaling
+    let bassSum = (dataArray[0] + dataArray[1] + dataArray[2]) / 3;
+    let targetScale = 1 + (bassSum / 1400); 
+    currentScale += (targetScale - currentScale) * 0.15; 
+    centerCircle.style.transform = `scale(${currentScale})`;
+
+    const radius = 155; 
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = "round";
+    const maxBarH = (canvas.height / 2) - radius - 30;
+
+    for (let i = 0; i < dataArray.length; i++) {
+        let angle = (i * 2 * Math.PI) / dataArray.length;
+        let freqCorrection = 1 + Math.log10(i + 1) * 0.7; 
+        let barHeight = Math.min((dataArray[i] / 255) * 110 * clarityBoost * freqCorrection, maxBarH);
+        
+        // Dynamic Color using selected theme
+        ctx.strokeStyle = themeColor;
+        ctx.globalAlpha = (dataArray[i]/255) + 0.3;
+        
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius);
+        ctx.lineTo(cx + Math.cos(angle) * (radius + barHeight), cy + Math.sin(angle) * (radius + barHeight));
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1.0;
+
+    // Side Waves (Subtle & Pro)
+    for(let i=0; i<25; i++) {
+        let h = Math.min((dataArray[i] / 255) * 55 * clarityBoost, 120);
+        ctx.strokeStyle = themeColor;
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath(); 
+        ctx.moveTo(cx-340-(i*16), cy-h); ctx.lineTo(cx-340-(i*16), cy+h); ctx.stroke();
+        ctx.beginPath(); 
+        ctx.moveTo(cx+340+(i*16), cy-h); ctx.lineTo(cx+340+(i*16), cy+h); ctx.stroke();
+    }
+    ctx.globalAlpha = 1.0;
+}
+
+window.onresize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
+</script>
+</body>
+</html>
